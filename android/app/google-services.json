@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "369420045288",
+    "project_id": "ai-mock-interview-sys26",
+    "storage_bucket": "ai-mock-interview-sys26.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:369420045288:android:e5deb6b791b3f4e858725d",
+        "android_client_info": {
+          "package_name": "com.example.ai_mock_interview"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC2gZdKU4gx30OYVgw9dTFRdy-LWQu-DgE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

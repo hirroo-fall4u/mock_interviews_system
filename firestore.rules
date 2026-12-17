@@ -1,0 +1,463 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Database: ai-mock-interview-db (Cloud Firestore Enterprise Edition)
+//
+// 1. Collection: users
+//    Document ID: {userId} (matches Firebase Auth UID)
+//    Fields:
+//      - user_id: string (required, immutable, must equal {userId})
+//      - full_name: string (required, 1..150 chars)
+//      - email: string (required, valid email format, 1..254 chars)
+//      - phone: string or null (optional/nullable, 1..40 chars when string)
+//      - created_at: timestamp (required, immutable)
+//
+// 2. Collection: job_roles
+//    Document ID: {roleId}
+//    Fields:
+//      - role_id: string (required, immutable, must equal {roleId})
+//      - sector_name: string (required, one of the 8 finalized InterviewSectors)
+//      - role_name: string (required, 1..150 chars)
+//      - keywords: list of strings (required, 0..20 items, each 1..80 chars)
+//      - is_custom: bool (required, immutable; client writes restricted to true)
+//      - created_by: string or null (nullable, immutable; must equal auth UID when is_custom == true, null when is_custom == false)
+//      - is_active: bool (required)
+//
+// 3. Collection: interview_sessions
+//    Document ID: {sessionId}
+//    Fields:
+//      - session_id: string (required, immutable, must equal {sessionId})
+//      - user_id: string (required, immutable, must equal auth UID)
+//      - role_id: string (required, 1..128 chars)
+//      - interview_type: string (required, 'Technical / Domain' | 'HR / Behavioral' | 'Mixed')
+//      - difficulty_level: string (required, 'Easy' | 'Medium' | 'Hard')
+//      - total_questions: int (required, 1..200)
+//      - overall_score: number (required, 0..1000)
+//      - started_at: timestamp (required, immutable)
+//      - completed_at: timestamp or null (null when 'In Progress', timestamp when 'Completed')
+//      - status: string (required, 'In Progress' | 'Completed'; cannot revert from 'Completed' to 'In Progress')
+//
+// 4. Collection: interview_questions
+//    Document ID: {questionId}
+//    Fields:
+//      - question_id: string (required, immutable, must equal {questionId})
+//      - session_id: string (required, immutable, references session owned by auth UID)
+//      - question_text: string (required, 1..10000 chars)
+//      - question_number: int (required, 1..200)
+//
+// 5. Collection: user_answers
+//    Document ID: {answerId}
+//    Fields:
+//      - answer_id: string (required, immutable, must equal {answerId})
+//      - question_id: string (required, immutable, references question in session owned by auth UID)
+//      - answer_text: string (required, 0..20000 chars)
+//      - answered_at: timestamp (required)
+//
+// 6. Collection: ai_feedback
+//    Document ID: {feedbackId}
+//    Fields:
+//      - feedback_id: string (required, immutable, must equal {feedbackId})
+//      - session_id: string (required, immutable, references session owned by auth UID)
+//      - answer_id: string or null (optional/nullable, 1..128 chars when string)
+//      - feedback_type: string (required, 'individual' | 'overall')
+//      - score: number (required, 0..1000)
+//      - strengths: string (required, 0..10000 chars)
+//      - weaknesses: string (required, 0..10000 chars)
+//      - suggestions: string (required, 0..10000 chars)
+//      - ideal_answer: string or null (required string 0..20000 chars when feedback_type == 'individual'; null or bounded string otherwise)
+//      - overall_summary: string or null (required string 0..20000 chars when feedback_type == 'overall'; null or bounded string otherwise)
+//      - created_at: timestamp (required, immutable)
+//
+// 7. Collection: interview_history
+//    Document ID: {historyId}
+//    Fields:
+//      - history_id: string (required, immutable, must equal {historyId})
+//      - session_id: string (required, immutable, references session owned by auth UID)
+//      - overall_feedback_id: string (required, 1..128 chars)
+//      - total_questions: int (required, 0..200)
+//      - correct_answers: int (required, 0..total_questions)
+//      - incorrect_answers: int (required, 0..total_questions, correct + incorrect <= total_questions)
+//      - total_score: number (required, 0..10000)
+//      - generated_at: timestamp (required, immutable)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidDocId(id) {
+      return id is string &&
+        id.size() > 0 &&
+        id.size() <= 128 &&
+        !id.matches('.*(/|\\.\\.).*');
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string &&
+        val.size() >= minLen &&
+        val.size() <= maxLen;
+    }
+
+    function isNullableBoundedString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        isBoundedString(data[field], minLen, maxLen);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() > 0 &&
+        email.size() <= 254 &&
+        email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isStringListItem(list, idx, maxLen) {
+      return list.size() <= idx ||
+        (list[idx] is string && list[idx].size() > 0 && list[idx].size() <= maxLen);
+    }
+
+    function isValidKeywordsList(keywords) {
+      return keywords is list &&
+        keywords.size() <= 20 &&
+        isStringListItem(keywords, 0, 80) &&
+        isStringListItem(keywords, 1, 80) &&
+        isStringListItem(keywords, 2, 80) &&
+        isStringListItem(keywords, 3, 80) &&
+        isStringListItem(keywords, 4, 80) &&
+        isStringListItem(keywords, 5, 80) &&
+        isStringListItem(keywords, 6, 80) &&
+        isStringListItem(keywords, 7, 80) &&
+        isStringListItem(keywords, 8, 80) &&
+        isStringListItem(keywords, 9, 80) &&
+        isStringListItem(keywords, 10, 80) &&
+        isStringListItem(keywords, 11, 80) &&
+        isStringListItem(keywords, 12, 80) &&
+        isStringListItem(keywords, 13, 80) &&
+        isStringListItem(keywords, 14, 80) &&
+        isStringListItem(keywords, 15, 80) &&
+        isStringListItem(keywords, 16, 80) &&
+        isStringListItem(keywords, 17, 80) &&
+        isStringListItem(keywords, 18, 80) &&
+        isStringListItem(keywords, 19, 80);
+    }
+
+    function isSessionOwner(sessionId) {
+      return isAuthenticated() &&
+        isValidDocId(sessionId) &&
+        exists(/databases/$(database)/documents/interview_sessions/$(sessionId)) &&
+        get(/databases/$(database)/documents/interview_sessions/$(sessionId)).data.user_id == request.auth.uid;
+    }
+
+    function isQuestionOwner(questionId) {
+      return isAuthenticated() &&
+        isValidDocId(questionId) &&
+        exists(/databases/$(database)/documents/interview_questions/$(questionId)) &&
+        isSessionOwner(get(/databases/$(database)/documents/interview_questions/$(questionId)).data.session_id);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data, userId) {
+      return hasOnlyAllowedFields(['user_id', 'full_name', 'email', 'phone', 'created_at']) &&
+        hasRequiredFields(['user_id', 'full_name', 'email', 'created_at']) &&
+        isValidDocId(data.user_id) &&
+        data.user_id == userId &&
+        isBoundedString(data.full_name, 1, 150) &&
+        isValidEmail(data.email) &&
+        isNullableBoundedString(data, 'phone', 1, 40) &&
+        data.created_at is timestamp;
+    }
+
+    function isValidSector(sectorName) {
+      return sectorName in [
+        'IT & Engineering',
+        'General Management & HR',
+        'Government & Public Sector',
+        'Banking & Finance',
+        'Healthcare & Pharma',
+        'Sales, Marketing & Customer Operations',
+        'Law & Legal Services',
+        'Education & Teaching'
+      ];
+    }
+
+    function isValidJobRole(data, roleId) {
+      return hasOnlyAllowedFields([
+          'role_id', 'sector_name', 'role_name', 'keywords',
+          'is_custom', 'created_by', 'is_active'
+        ]) &&
+        hasRequiredFields([
+          'role_id', 'sector_name', 'role_name', 'keywords',
+          'is_custom', 'is_active'
+        ]) &&
+        isValidDocId(data.role_id) &&
+        data.role_id == roleId &&
+        isValidSector(data.sector_name) &&
+        isBoundedString(data.role_name, 1, 150) &&
+        isValidKeywordsList(data.keywords) &&
+        data.is_custom is bool &&
+        data.is_active is bool &&
+        (
+          (data.is_custom == true && isValidDocId(data.created_by) && data.created_by == request.auth.uid) ||
+          (data.is_custom == false && (!('created_by' in data) || data.created_by == null))
+        );
+    }
+
+    function isValidInterviewSession(data, sessionId) {
+      return hasOnlyAllowedFields([
+          'session_id', 'user_id', 'role_id', 'interview_type',
+          'difficulty_level', 'total_questions', 'overall_score',
+          'started_at', 'completed_at', 'status'
+        ]) &&
+        hasRequiredFields([
+          'session_id', 'user_id', 'role_id', 'interview_type',
+          'difficulty_level', 'total_questions', 'overall_score',
+          'started_at', 'status'
+        ]) &&
+        isValidDocId(data.session_id) &&
+        data.session_id == sessionId &&
+        isValidDocId(data.user_id) &&
+        data.user_id == request.auth.uid &&
+        isValidDocId(data.role_id) &&
+        data.interview_type in ['Technical / Domain', 'HR / Behavioral', 'Mixed'] &&
+        data.difficulty_level in ['Easy', 'Medium', 'Hard'] &&
+        data.total_questions is int &&
+        data.total_questions > 0 &&
+        data.total_questions <= 200 &&
+        data.overall_score is number &&
+        data.overall_score >= 0 &&
+        data.overall_score <= 1000 &&
+        data.started_at is timestamp &&
+        data.status in ['In Progress', 'Completed'] &&
+        (
+          (data.status == 'In Progress' && (!('completed_at' in data) || data.completed_at == null)) ||
+          (data.status == 'Completed' && 'completed_at' in data && data.completed_at is timestamp)
+        );
+    }
+
+    function isValidSessionStatusTransition() {
+      return resource.data.status == 'In Progress' ||
+        request.resource.data.status == 'Completed';
+    }
+
+    function isValidInterviewQuestion(data, questionId) {
+      return hasOnlyAllowedFields([
+          'question_id', 'session_id', 'question_text', 'question_number'
+        ]) &&
+        hasRequiredFields([
+          'question_id', 'session_id', 'question_text', 'question_number'
+        ]) &&
+        isValidDocId(data.question_id) &&
+        data.question_id == questionId &&
+        isValidDocId(data.session_id) &&
+        isBoundedString(data.question_text, 1, 10000) &&
+        data.question_number is int &&
+        data.question_number > 0 &&
+        data.question_number <= 200;
+    }
+
+    function isValidUserAnswer(data, answerId) {
+      return hasOnlyAllowedFields([
+          'answer_id', 'question_id', 'answer_text', 'answered_at'
+        ]) &&
+        hasRequiredFields([
+          'answer_id', 'question_id', 'answer_text', 'answered_at'
+        ]) &&
+        isValidDocId(data.answer_id) &&
+        data.answer_id == answerId &&
+        isValidDocId(data.question_id) &&
+        isBoundedString(data.answer_text, 0, 20000) &&
+        data.answered_at is timestamp;
+    }
+
+    function isValidAiFeedback(data, feedbackId) {
+      return hasOnlyAllowedFields([
+          'feedback_id', 'session_id', 'answer_id', 'feedback_type',
+          'score', 'strengths', 'weaknesses', 'suggestions',
+          'ideal_answer', 'overall_summary', 'created_at'
+        ]) &&
+        hasRequiredFields([
+          'feedback_id', 'session_id', 'feedback_type',
+          'score', 'strengths', 'weaknesses', 'suggestions', 'created_at'
+        ]) &&
+        isValidDocId(data.feedback_id) &&
+        data.feedback_id == feedbackId &&
+        isValidDocId(data.session_id) &&
+        isNullableBoundedString(data, 'answer_id', 1, 128) &&
+        data.feedback_type in ['individual', 'overall'] &&
+        data.score is number &&
+        data.score >= 0 &&
+        data.score <= 1000 &&
+        isBoundedString(data.strengths, 0, 10000) &&
+        isBoundedString(data.weaknesses, 0, 10000) &&
+        isBoundedString(data.suggestions, 0, 10000) &&
+        isNullableBoundedString(data, 'ideal_answer', 0, 20000) &&
+        isNullableBoundedString(data, 'overall_summary', 0, 20000) &&
+        (
+          (data.feedback_type == 'individual' && 'ideal_answer' in data && data.ideal_answer is string) ||
+          (data.feedback_type == 'overall' && 'overall_summary' in data && data.overall_summary is string)
+        ) &&
+        data.created_at is timestamp;
+    }
+
+    function isValidInterviewHistory(data, historyId) {
+      return hasOnlyAllowedFields([
+          'history_id', 'session_id', 'overall_feedback_id',
+          'total_questions', 'correct_answers', 'incorrect_answers',
+          'total_score', 'generated_at'
+        ]) &&
+        hasRequiredFields([
+          'history_id', 'session_id', 'overall_feedback_id',
+          'total_questions', 'correct_answers', 'incorrect_answers',
+          'total_score', 'generated_at'
+        ]) &&
+        isValidDocId(data.history_id) &&
+        data.history_id == historyId &&
+        isValidDocId(data.session_id) &&
+        isValidDocId(data.overall_feedback_id) &&
+        data.total_questions is int &&
+        data.total_questions >= 0 &&
+        data.total_questions <= 200 &&
+        data.correct_answers is int &&
+        data.correct_answers >= 0 &&
+        data.correct_answers <= data.total_questions &&
+        data.incorrect_answers is int &&
+        data.incorrect_answers >= 0 &&
+        data.incorrect_answers <= data.total_questions &&
+        (data.correct_answers + data.incorrect_answers) <= data.total_questions &&
+        data.total_score is number &&
+        data.total_score >= 0 &&
+        data.total_score <= 10000 &&
+        data.generated_at is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Table 1: users (PII protected - owner-only access)
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        isValidUser(request.resource.data, userId);
+      allow update: if isOwner(userId) &&
+        isValidUser(request.resource.data, userId) &&
+        areImmutableFieldsUnchanged(['user_id', 'created_at']);
+      allow delete: if isOwner(userId);
+    }
+
+    // Table 2: job_roles
+    match /job_roles/{roleId} {
+      allow read: if isAuthenticated() && (
+        resource.data.is_custom == false ||
+        resource.data.created_by == request.auth.uid
+      );
+      allow create: if isAuthenticated() &&
+        request.resource.data.is_custom == true &&
+        request.resource.data.created_by == request.auth.uid &&
+        isValidJobRole(request.resource.data, roleId);
+      allow update: if isAuthenticated() &&
+        resource.data.is_custom == true &&
+        resource.data.created_by == request.auth.uid &&
+        isValidJobRole(request.resource.data, roleId) &&
+        areImmutableFieldsUnchanged(['role_id', 'is_custom', 'created_by']);
+      allow delete: if isAuthenticated() &&
+        resource.data.is_custom == true &&
+        resource.data.created_by == request.auth.uid;
+    }
+
+    // Table 3: interview_sessions
+    match /interview_sessions/{sessionId} {
+      allow read: if isAuthenticated() &&
+        resource.data.user_id == request.auth.uid;
+      allow create: if isAuthenticated() &&
+        request.resource.data.user_id == request.auth.uid &&
+        isValidInterviewSession(request.resource.data, sessionId);
+      allow update: if isAuthenticated() &&
+        resource.data.user_id == request.auth.uid &&
+        isValidInterviewSession(request.resource.data, sessionId) &&
+        areImmutableFieldsUnchanged(['session_id', 'user_id', 'started_at']) &&
+        isValidSessionStatusTransition();
+      allow delete: if isAuthenticated() &&
+        resource.data.user_id == request.auth.uid;
+    }
+
+    // Table 4: interview_questions
+    match /interview_questions/{questionId} {
+      allow read: if isSessionOwner(resource.data.session_id);
+      allow create: if isSessionOwner(request.resource.data.session_id) &&
+        isValidInterviewQuestion(request.resource.data, questionId);
+      allow update: if isSessionOwner(resource.data.session_id) &&
+        isValidInterviewQuestion(request.resource.data, questionId) &&
+        areImmutableFieldsUnchanged(['question_id', 'session_id']);
+      allow delete: if isSessionOwner(resource.data.session_id);
+    }
+
+    // Table 5: user_answers
+    match /user_answers/{answerId} {
+      allow read: if isQuestionOwner(resource.data.question_id);
+      allow create: if isQuestionOwner(request.resource.data.question_id) &&
+        isValidUserAnswer(request.resource.data, answerId);
+      allow update: if isQuestionOwner(resource.data.question_id) &&
+        isValidUserAnswer(request.resource.data, answerId) &&
+        areImmutableFieldsUnchanged(['answer_id', 'question_id']);
+      allow delete: if isQuestionOwner(resource.data.question_id);
+    }
+
+    // Table 6: ai_feedback
+    match /ai_feedback/{feedbackId} {
+      allow read: if isSessionOwner(resource.data.session_id);
+      allow create: if isSessionOwner(request.resource.data.session_id) &&
+        isValidAiFeedback(request.resource.data, feedbackId);
+      allow update: if isSessionOwner(resource.data.session_id) &&
+        isValidAiFeedback(request.resource.data, feedbackId) &&
+        areImmutableFieldsUnchanged(['feedback_id', 'session_id', 'created_at']);
+      allow delete: if isSessionOwner(resource.data.session_id);
+    }
+
+    // Table 7: interview_history
+    match /interview_history/{historyId} {
+      allow read: if isSessionOwner(resource.data.session_id);
+      allow create: if isSessionOwner(request.resource.data.session_id) &&
+        isValidInterviewHistory(request.resource.data, historyId);
+      allow update: if isSessionOwner(resource.data.session_id) &&
+        isValidInterviewHistory(request.resource.data, historyId) &&
+        areImmutableFieldsUnchanged(['history_id', 'session_id', 'generated_at']);
+      allow delete: if isSessionOwner(resource.data.session_id);
+    }
+
+    // Explicit Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
