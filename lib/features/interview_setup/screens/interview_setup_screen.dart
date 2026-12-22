@@ -50,94 +50,19 @@ class _InterviewSetupScreenState extends State<InterviewSetupScreen> {
     final uid = context.read<AuthProvider>().firebaseUser?.uid;
     if (uid == null) return;
 
-    final roleController = TextEditingController();
-    final keywordsController = TextEditingController();
-    final formKey = GlobalKey<FormState>();
-
-    final confirmed = await showDialog<bool>(
+    final result = await showDialog<({String roleName, String keywords})>(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          backgroundColor: AppColors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-          title: const Text(
-            'Add Custom Job Role',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
-          content: Form(
-            key: formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Sector: ${sectorOptionForName(setup.selectedSectorName).displayLabel}',
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: AppColors.accentBlue,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: roleController,
-                  decoration: const InputDecoration(
-                    labelText: 'Job Role Name',
-                    hintText: 'e.g. Cloud Architect',
-                  ),
-                  validator: (v) => (v == null || v.trim().isEmpty)
-                      ? 'Please enter a role name'
-                      : null,
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: keywordsController,
-                  decoration: const InputDecoration(
-                    labelText: 'Key Skills (optional)',
-                    hintText: 'e.g. AWS, Kubernetes, Security',
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.navyPrimary,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              onPressed: () {
-                if (formKey.currentState?.validate() ?? false) {
-                  Navigator.of(dialogContext).pop(true);
-                }
-              },
-              child: const Text('Add Role'),
-            ),
-          ],
-        );
-      },
+      builder: (_) => _CustomRoleDialog(
+        sectorLabel: sectorOptionForName(setup.selectedSectorName).displayLabel,
+      ),
     );
 
-    final roleName = roleController.text.trim();
-    final keywords = keywordsController.text.trim();
-    roleController.dispose();
-    keywordsController.dispose();
-
-    if (confirmed != true || !mounted) return;
+    if (result == null || !mounted) return;
 
     final created = await setup.addCustomRole(
       userId: uid,
-      roleName: roleName,
-      keywordsInput: keywords,
+      roleName: result.roleName,
+      keywordsInput: result.keywords,
     );
     if (!mounted) return;
     if (created != null) {
@@ -343,9 +268,12 @@ class _InterviewSetupScreenState extends State<InterviewSetupScreen> {
                   // 5. Number of Questions
                   const _SectionHeading('5. Number of Questions'),
                   const SizedBox(height: 12),
-                  Row(
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      for (final preset in const [5, 8, 10]) ...[
+                      for (final preset in const [5, 8, 10])
                         _QuestionCountChip(
                           count: preset,
                           selected: !setup.isCustomQuestionCount &&
@@ -355,9 +283,7 @@ class _InterviewSetupScreenState extends State<InterviewSetupScreen> {
                             _customCountController.text = '$preset';
                           },
                         ),
-                        const SizedBox(width: 10),
-                      ],
-                      const Spacer(),
+                      const SizedBox(width: 4),
                       const Text(
                         'Custom',
                         style: TextStyle(
@@ -366,7 +292,6 @@ class _InterviewSetupScreenState extends State<InterviewSetupScreen> {
                           color: AppColors.textSecondary,
                         ),
                       ),
-                      const SizedBox(width: 10),
                       SizedBox(
                         width: 68,
                         height: 46,
@@ -722,6 +647,104 @@ class _QuestionCountChip extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _CustomRoleDialog extends StatefulWidget {
+  const _CustomRoleDialog({required this.sectorLabel});
+
+  final String sectorLabel;
+
+  @override
+  State<_CustomRoleDialog> createState() => _CustomRoleDialogState();
+}
+
+class _CustomRoleDialogState extends State<_CustomRoleDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _roleController = TextEditingController();
+  final _keywordsController = TextEditingController();
+
+  @override
+  void dispose() {
+    _roleController.dispose();
+    _keywordsController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+      ),
+      title: const Text(
+        'Add Custom Job Role',
+        style: TextStyle(fontWeight: FontWeight.w700),
+      ),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Sector: ${widget.sectorLabel}',
+              style: const TextStyle(
+                fontSize: 13,
+                color: AppColors.accentBlue,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _roleController,
+              maxLength: 150,
+              decoration: const InputDecoration(
+                labelText: 'Job Role Name',
+                hintText: 'e.g. Cloud Architect',
+                counterText: '',
+              ),
+              validator: (v) => (v == null || v.trim().isEmpty)
+                  ? 'Please enter a role name'
+                  : null,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _keywordsController,
+              decoration: const InputDecoration(
+                labelText: 'Key Skills (optional)',
+                hintText: 'e.g. AWS, Kubernetes, Security',
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.navyPrimary,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+          onPressed: () {
+            if (_formKey.currentState?.validate() ?? false) {
+              Navigator.of(context).pop((
+                roleName: _roleController.text.trim(),
+                keywords: _keywordsController.text.trim(),
+              ));
+            }
+          },
+          child: const Text('Add Role'),
+        ),
+      ],
     );
   }
 }

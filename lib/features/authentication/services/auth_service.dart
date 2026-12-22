@@ -27,7 +27,13 @@ class AuthService {
       email: email.trim(),
       password: password,
     );
-    final user = credential.user!;
+    final user = credential.user;
+    if (user == null) {
+      throw FirebaseAuthException(
+        code: 'user-not-found',
+        message: 'Sign-in succeeded but no user profile was returned.',
+      );
+    }
     return ensureUserProfile(user);
   }
 
@@ -46,7 +52,13 @@ class AuthService {
       email: trimmedEmail,
       password: password,
     );
-    final firebaseUser = credential.user!;
+    final firebaseUser = credential.user;
+    if (firebaseUser == null) {
+      throw FirebaseAuthException(
+        code: 'user-creation-failed',
+        message: 'Account creation succeeded but no user profile was returned.',
+      );
+    }
     await firebaseUser.updateDisplayName(trimmedName);
 
     final createdAt = firebaseUser.metadata.creationTime ?? DateTime.now();

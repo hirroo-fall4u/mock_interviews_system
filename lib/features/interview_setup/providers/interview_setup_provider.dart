@@ -147,4 +147,19 @@ class InterviewSetupProvider extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  /// Clears user-specific custom roles and resets setup state (e.g. on logout).
+  void clear() {
+    _allRoles = List<JobRoleModel>.from(kPresetJobRoles);
+    _selectedSectorName = InterviewSectors.itAndEngineering;
+    _selectDefaultRoleForSector(_selectedSectorName);
+    _difficultyLevel = DifficultyLevels.medium;
+    _interviewType = InterviewTypes.technicalOrDomain;
+    _questionCount = 8;
+    _isCustomQuestionCount = false;
+    _isLoadingRoles = false;
+    _isSavingCustomRole = false;
+    _errorMessage = null;
+    notifyListeners();
+  }
 }

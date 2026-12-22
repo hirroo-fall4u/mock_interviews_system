@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
@@ -7,10 +8,12 @@ import '../../../core/routes/app_router.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/date_formatter.dart';
 import '../../../models/interview_result_bundle.dart';
+import '../../../services/interview_session_storage.dart';
 import '../../../shared/widgets/category_pill.dart';
 import '../../../shared/widgets/score_badge.dart';
 import '../../../shared/widgets/state_views.dart';
 import '../../authentication/providers/auth_provider.dart';
+import '../../live_interview/providers/live_interview_provider.dart';
 import '../providers/interview_history_provider.dart';
 
 /// Screen 4: Home Dashboard with greeting, dynamic KPIs, CTA banner, and recent interviews.
@@ -21,8 +24,31 @@ class HomeDashboardScreen extends StatefulWidget {
   State<HomeDashboardScreen> createState() => _HomeDashboardScreenState();
 }
 
-class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
+class _HomeDashboardScreenState extends State<HomeDashboardScreen>
+    with WidgetsBindingObserver {
   String? _loadedUid;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      final uid = context.read<AuthProvider>().firebaseUser?.uid;
+      if (uid != null && mounted) {
+        context.read<LiveInterviewProvider>().loadSavedSessions(uid);
+      }
+    }
+  }
 
   @override
   void didChangeDependencies() {
@@ -33,6 +59,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           context.read<InterviewHistoryProvider>().loadHistory(uid);
+          context.read<LiveInterviewProvider>().loadSavedSessions(uid);
         }
       });
     }
@@ -41,100 +68,213 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
   Future<void> _refresh() async {
     final uid = context.read<AuthProvider>().firebaseUser?.uid;
     if (uid == null) return;
-    await context.read<InterviewHistoryProvider>().loadHistory(uid, force: true);
+    await Future.wait([
+      context.read<InterviewHistoryProvider>().loadHistory(uid, force: true),
+      context.read<LiveInterviewProvider>().loadSavedSessions(uid),
+    ]);
+  }
+
+  Future<void> _openSetup() async {
+    await context.push(AppRoutes.setup);
+    if (!mounted) return;
+    final uid = context.read<AuthProvider>().firebaseUser?.uid;
+    if (uid != null) {
+      await context.read<LiveInterviewProvider>().loadSavedSessions(uid);
+    }
+  }
+
+  Future<void> _resumeInterview(SavedInterviewSession saved) async {
+    final live = context.read<LiveInterviewProvider>();
+    final resumed = live.resumeSavedSession(saved);
+    if (!resumed || !mounted) return;
+
+    final mockParam = saved.isMockAiMode ? '?mock=1' : '';
+    await context.push('${AppRoutes.liveInterview}$mockParam');
+    if (!mounted) return;
+    final uid = context.read<AuthProvider>().firebaseUser?.uid;
+    if (uid != null) {
+      await live.loadSavedSessions(uid);
+    }
+  }
+
+  Future<void> _confirmDiscardSaved(SavedInterviewSession saved) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: AppColors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+          title: const Text(
+            'Discard Saved Interview?',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
+          content: Text(
+            'Your saved ${saved.role.roleName} interview (Question ${saved.currentIndex + 1} of ${saved.questions.length}) will be removed.',
+            style: const TextStyle(
+              fontSize: 14,
+              color: AppColors.textSecondary,
+              height: 1.4,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.errorText,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Discard'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+    final uid = context.read<AuthProvider>().firebaseUser?.uid;
+    if (uid != null) {
+      await context
+          .read<LiveInterviewProvider>()
+          .discardSavedSession(uid, saved.session.sessionId);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final history = context.watch<InterviewHistoryProvider>();
+    final live = context.watch<LiveInterviewProvider>();
+
+    final uid = auth.firebaseUser?.uid;
+    final savedSessions = uid == null
+        ? const <SavedInterviewSession>[]
+        : live.savedSessions
+            .where((s) => s.session.userId == uid)
+            .toList();
 
     final fullName = auth.displayName;
     final firstName = AppFormatters.firstName(fullName);
     final initials = AppFormatters.initialsFromName(fullName);
 
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        child: RefreshIndicator(
-          color: AppColors.navyPrimary,
-          onRefresh: _refresh,
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
-            children: [
-              // Header
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Hello, $firstName 👋',
-                          style: const TextStyle(
-                            fontSize: 27,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.textPrimary,
-                            letterSpacing: -0.5,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'Your interview prep at a glance',
-                          style: TextStyle(
-                            fontSize: 15,
-                            color: AppColors.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  GestureDetector(
-                    onTap: () => context.go(AppRoutes.profile),
-                    child: CircleAvatar(
-                      radius: 24,
-                      backgroundColor: AppColors.blueTint,
-                      child: Text(
-                        initials,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.navyPrimary,
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: AppColors.background,
+        body: Column(
+          children: [
+            // Dark navy header bar
+            Container(
+              width: double.infinity,
+              decoration: const BoxDecoration(
+                color: AppColors.navyPrimary,
+                borderRadius: BorderRadius.vertical(
+                  bottom: Radius.circular(24),
+                ),
+              ),
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Hello, $firstName 👋',
+                              style: const TextStyle(
+                                fontSize: 27,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                                letterSpacing: -0.5,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            const Text(
+                              'Your interview prep at a glance',
+                              style: TextStyle(
+                                fontSize: 15,
+                                color: Colors.white70,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
+                      const SizedBox(width: 12),
+                      GestureDetector(
+                        onTap: () => context.go(AppRoutes.profile),
+                        child: CircleAvatar(
+                          radius: 24,
+                          backgroundColor: Colors.white.withValues(alpha: 0.16),
+                          child: Text(
+                            initials,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
-              const SizedBox(height: 20),
+            ),
 
-              // Statistics Cards
-              Row(
-                children: [
-                  Expanded(
-                    child: _StatCard(
-                      label: 'Completed\nInterviews',
-                      value: '${history.completedCount}',
-                      icon: Icons.check_circle_outline_rounded,
-                      iconColor: AppColors.accentBlue,
+            // Scrollable dashboard content
+            Expanded(
+              child: RefreshIndicator(
+                color: AppColors.navyPrimary,
+                onRefresh: _refresh,
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+                  children: [
+                    // Statistics Cards
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: _StatCard(
+                        label: 'Completed\nInterviews',
+                        value: '${history.completedCount}',
+                        icon: Icons.check_circle_outline_rounded,
+                        iconColor: AppColors.accentBlue,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _StatCard(
-                      label: 'Average Score',
-                      value: history.completedCount == 0
-                          ? '--'
-                          : '${history.averageScore.toStringAsFixed(1)}/10',
-                      icon: Icons.trending_up_rounded,
-                      iconColor: AppColors.successText,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _StatCard(
+                        label: 'Average Score',
+                        value: history.completedCount == 0
+                            ? '--'
+                            : '${history.averageScore.toStringAsFixed(1)}/10',
+                        icon: Icons.trending_up_rounded,
+                        iconColor: AppColors.successText,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               const SizedBox(height: 18),
+
+              // Resume Interviews list card (shown when unfinished sessions exist)
+              if (savedSessions.isNotEmpty) ...[
+                _ResumeInterviewsCard(
+                  sessions: savedSessions,
+                  onResume: _resumeInterview,
+                  onDiscard: _confirmDiscardSaved,
+                ),
+                const SizedBox(height: 18),
+              ],
 
               // Main CTA Banner
               Container(
@@ -170,7 +310,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                       width: double.infinity,
                       height: 48,
                       child: ElevatedButton.icon(
-                        onPressed: () => context.push(AppRoutes.setup),
+                        onPressed: _openSetup,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Colors.white,
                           foregroundColor: AppColors.navyPrimary,
@@ -245,7 +385,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                   subtitle:
                       'Complete your first mock interview to unlock scores, AI feedback, and progress stats.',
                   actionLabel: 'Start Mock Interview',
-                  onAction: () => context.push(AppRoutes.setup),
+                  onAction: _openSetup,
                 )
               else
                 ...history.recentThree.map(
@@ -263,6 +403,196 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
           ),
         ),
       ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ResumeInterviewsCard extends StatelessWidget {
+  const _ResumeInterviewsCard({
+    required this.sessions,
+    required this.onResume,
+    required this.onDiscard,
+  });
+
+  final List<SavedInterviewSession> sessions;
+  final ValueChanged<SavedInterviewSession> onResume;
+  final ValueChanged<SavedInterviewSession> onDiscard;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.borderLight),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text(
+                'Resume Interviews',
+                style: TextStyle(
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AppColors.blueTint,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  '${sessions.length}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textSecondary,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          for (var i = 0; i < sessions.length; i++) ...[
+            _ResumeInterviewItem(
+              saved: sessions[i],
+              onResume: () => onResume(sessions[i]),
+              onDiscard: () => onDiscard(sessions[i]),
+            ),
+            if (i != sessions.length - 1) ...[
+              const SizedBox(height: 14),
+              const Divider(),
+              const SizedBox(height: 14),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ResumeInterviewItem extends StatelessWidget {
+  const _ResumeInterviewItem({
+    required this.saved,
+    required this.onResume,
+    required this.onDiscard,
+  });
+
+  final SavedInterviewSession saved;
+  final VoidCallback onResume;
+  final VoidCallback onDiscard;
+
+  @override
+  Widget build(BuildContext context) {
+    final currentNumber = saved.currentIndex + 1;
+    final total = saved.questions.length;
+    final difficulty = saved.session.difficultyLevel;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: AppColors.blueTint,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.pause_circle_outline_rounded,
+                color: AppColors.navyPrimary,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    saved.role.roleName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Question $currentNumber/$total • $difficulty',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: AppColors.textSecondary,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            DifficultyPill(label: difficulty),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: SizedBox(
+                height: 42,
+                child: ElevatedButton.icon(
+                  onPressed: onResume,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.navyPrimary,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    textStyle: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  icon: const Icon(Icons.play_arrow_rounded, size: 19),
+                  label: const Text('Resume'),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: onDiscard,
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.textSecondary,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                minimumSize: const Size(0, 42),
+              ),
+              child: const Text(
+                'Discard',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -291,6 +621,7 @@ class _StatCard extends StatelessWidget {
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,

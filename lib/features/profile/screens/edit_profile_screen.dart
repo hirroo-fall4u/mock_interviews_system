@@ -30,9 +30,17 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     _nameController = TextEditingController(text: auth.displayName);
     _phoneController =
         TextEditingController(text: auth.userProfile?.phone ?? '');
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        context.read<AuthProvider>().clearProfileError();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final provider = context.read<AuthProvider>();
+      provider.clearProfileError();
+      if (provider.userProfile == null && provider.firebaseUser != null) {
+        await provider.reloadProfile();
+        if (!mounted) return;
+        final loaded = provider.userProfile;
+        if (loaded != null && _phoneController.text.isEmpty && loaded.phone != null) {
+          _phoneController.text = loaded.phone!;
+        }
       }
     });
   }

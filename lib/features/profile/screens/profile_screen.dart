@@ -9,6 +9,8 @@ import '../../../core/utils/date_formatter.dart';
 import '../../../shared/widgets/primary_button.dart';
 import '../../authentication/providers/auth_provider.dart';
 import '../../home/providers/interview_history_provider.dart';
+import '../../interview_setup/providers/interview_setup_provider.dart';
+import '../../live_interview/providers/live_interview_provider.dart';
 
 /// Screen 9: Profile & Settings Screen with edit profile, details, version, privacy, logout.
 class ProfileScreen extends StatelessWidget {
@@ -57,6 +59,8 @@ class ProfileScreen extends StatelessWidget {
 
     if (confirmed != true || !context.mounted) return;
     context.read<InterviewHistoryProvider>().clear();
+    context.read<InterviewSetupProvider>().clear();
+    context.read<LiveInterviewProvider>().abandonSession();
     await context.read<AuthProvider>().logout();
     if (context.mounted) {
       context.go(AppRoutes.login);

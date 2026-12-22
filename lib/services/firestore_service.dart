@@ -128,14 +128,22 @@ class FirestoreService {
         .replaceAll(RegExp(r'^_+|_+$'), '');
     final roleId =
         'custom_${slug.isEmpty ? 'role' : slug}_${DateTime.now().millisecondsSinceEpoch}';
+    final trimmedRole = roleName.trim();
+    final safeRoleName =
+        trimmedRole.length > 150 ? trimmedRole.substring(0, 150) : trimmedRole;
     final cleanKeywords = (keywords == null || keywords.isEmpty)
-        ? [roleName.trim(), sectorName]
-        : keywords.map((k) => k.trim()).where((k) => k.isNotEmpty).take(20).toList();
+        ? [safeRoleName, sectorName]
+        : keywords
+            .map((k) => k.trim())
+            .where((k) => k.isNotEmpty)
+            .map((k) => k.length > 80 ? k.substring(0, 80) : k)
+            .take(20)
+            .toList();
 
     final role = JobRoleModel(
       roleId: roleId.substring(0, roleId.length.clamp(1, 128)),
       sectorName: sectorName,
-      roleName: roleName.trim(),
+      roleName: safeRoleName,
       keywords: cleanKeywords,
       isCustom: true,
       createdBy: userId,

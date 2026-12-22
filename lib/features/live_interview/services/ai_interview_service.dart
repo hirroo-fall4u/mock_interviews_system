@@ -168,6 +168,19 @@ class FirebaseAiInterviewService implements AiInterviewService {
     return value;
   }
 
+  double? _tryParseScore(dynamic rawScore) {
+    if (rawScore is num && rawScore.isFinite) {
+      return double.parse(rawScore.clamp(0.0, 10.0).toStringAsFixed(1));
+    }
+    if (rawScore is String) {
+      final parsed = double.tryParse(rawScore.trim());
+      if (parsed != null && parsed.isFinite) {
+        return double.parse(parsed.clamp(0.0, 10.0).toStringAsFixed(1));
+      }
+    }
+    return null;
+  }
+
   @override
   Future<GeneratedQuestionsBatch> generateQuestions({
     required JobRoleModel role,
@@ -290,11 +303,10 @@ Evaluation Rules:
     }
 
     final map = _decodeJsonObject(text);
-    final rawScore = map['score'];
-    if (rawScore is! num) {
+    final score = _tryParseScore(map['score']);
+    if (score == null) {
       throw const FormatException('Invalid score in AI evaluation.');
     }
-    final score = double.parse(rawScore.clamp(0.0, 10.0).toStringAsFixed(1));
     final isCorrect = map['isCorrect'] is bool
         ? map['isCorrect'] as bool
         : score >= AppConstants.passingQuestionScore;
@@ -367,10 +379,8 @@ Return ONLY valid JSON with these exact keys:
         ? 0.0
         : evaluations.map((e) => e.score).reduce((a, b) => a + b) /
             evaluations.length;
-    final rawScore = map['overallScore'];
-    final score = rawScore is num
-        ? double.parse(rawScore.clamp(0.0, 10.0).toStringAsFixed(1))
-        : double.parse(avgFallback.toStringAsFixed(1));
+    final score = _tryParseScore(map['overallScore']) ??
+        double.parse(avgFallback.toStringAsFixed(1));
 
     return OverallSummaryResult(
       overallScore: score,

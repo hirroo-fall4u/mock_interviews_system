@@ -4,6 +4,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/utils/validators.dart';
 import '../../../models/models.dart';
 import '../../../services/firestore_service.dart';
+import '../../../services/interview_session_storage.dart';
 import '../services/ai_interview_service.dart';
 
 /// State controller managing the active Live AI Interview workflow end-to-end.
@@ -11,11 +12,14 @@ class LiveInterviewProvider extends ChangeNotifier {
   LiveInterviewProvider({
     FirestoreService? firestoreService,
     AiInterviewService? aiService,
+    InterviewSessionStorage? sessionStorage,
   })  : _firestore = firestoreService ?? FirestoreService(),
-        _aiService = aiService ?? InterviewAiCoordinator();
+        _aiService = aiService ?? InterviewAiCoordinator(),
+        _storage = sessionStorage ?? const InterviewSessionStorage();
 
   final FirestoreService _firestore;
   final AiInterviewService _aiService;
+  final InterviewSessionStorage _storage;
 
   InterviewSessionModel? _session;
   JobRoleModel? _role;
@@ -23,6 +27,7 @@ class LiveInterviewProvider extends ChangeNotifier {
   final Map<int, String> _draftAnswers = {};
   final List<EvaluatedQuestionInput> _evaluations = [];
 
+  List<SavedInterviewSession> _savedSessions = const [];
   int _currentIndex = 0;
   bool _isStarting = false;
   bool _isSubmitting = false;
@@ -32,6 +37,8 @@ class LiveInterviewProvider extends ChangeNotifier {
   InterviewSessionModel? get session => _session;
   JobRoleModel? get role => _role;
   List<InterviewQuestionModel> get questions => _questions;
+  List<SavedInterviewSession> get savedSessions => _savedSessions;
+  bool get hasSavedSessions => _savedSessions.isNotEmpty;
   int get currentIndex => _currentIndex;
   int get totalQuestions => _questions.length;
   bool get isStarting => _isStarting;
@@ -66,7 +73,96 @@ class LiveInterviewProvider extends ChangeNotifier {
     }
   }
 
-  /// Generates interview questions and persists the new session in Firestore.
+  /// Loads all unfinished locally-saved interviews for [userId].
+  Future<void> loadSavedSessions(String userId) async {
+    try {
+      final loaded = await _storage.loadSessions(userId);
+      _savedSessions = loaded;
+      notifyListeners();
+    } catch (_) {
+      // Non-fatal: Home renders cleanly without the Resume card.
+    }
+  }
+
+  /// Saves/updates the active interview snapshot inside the user's saved list.
+  Future<void> saveCurrentSession() async {
+    final session = _session;
+    final role = _role;
+    if (session == null || role == null || _questions.isEmpty) return;
+
+    final snapshot = SavedInterviewSession(
+      session: session,
+      role: role,
+      questions: List<InterviewQuestionModel>.from(_questions),
+      currentIndex: _currentIndex,
+      draftAnswers: Map<int, String>.from(_draftAnswers),
+      evaluations: List<EvaluatedQuestionInput>.from(_evaluations),
+      isMockAiMode: _isMockAiMode,
+      savedAt: DateTime.now(),
+    );
+    try {
+      await _storage.upsertSession(snapshot);
+      _savedSessions = [
+        snapshot,
+        ..._savedSessions
+            .where((s) => s.session.sessionId != snapshot.session.sessionId),
+      ];
+      notifyListeners();
+    } catch (_) {
+      // Avoid blocking interview progression if local storage write fails.
+    }
+  }
+
+  /// Restores [saved] directly into active memory without regenerating questions.
+  bool resumeSavedSession(SavedInterviewSession saved) {
+    if (saved.questions.isEmpty) return false;
+
+    _resetActiveOnly();
+    _session = saved.session;
+    _role = saved.role;
+    _questions = List<InterviewQuestionModel>.from(saved.questions);
+    _currentIndex = saved.currentIndex.clamp(0, _questions.length - 1);
+    _draftAnswers.addAll(saved.draftAnswers);
+    _evaluations.addAll(saved.evaluations);
+    _isMockAiMode = saved.isMockAiMode;
+    notifyListeners();
+    return true;
+  }
+
+  /// Explicitly deletes only [sessionId] from local storage and clears active memory if matched.
+  Future<void> discardSavedSession(String userId, String sessionId) async {
+    try {
+      await _storage.removeSession(userId, sessionId);
+    } catch (_) {
+      // Remove from in-memory list regardless.
+    }
+    _savedSessions = _savedSessions
+        .where((s) => s.session.sessionId != sessionId)
+        .toList();
+    if (_session?.sessionId == sessionId) {
+      _resetActiveOnly();
+    }
+    notifyListeners();
+  }
+
+  /// Removes [sessionId] from saved storage once completed.
+  Future<void> clearSavedSessionIfMatches(String userId, String sessionId) async {
+    final hasMatch =
+        _savedSessions.any((s) => s.session.sessionId == sessionId);
+    try {
+      await _storage.removeSession(userId, sessionId);
+    } catch (_) {
+      // Non-fatal.
+    }
+    if (hasMatch) {
+      _savedSessions = _savedSessions
+          .where((s) => s.session.sessionId != sessionId)
+          .toList();
+      notifyListeners();
+    }
+  }
+
+  /// Generates interview questions and persists the new session in Firestore & locally.
   Future<bool> startInterview({
     required String userId,
     required JobRoleModel role,
@@ -74,7 +170,7 @@ class LiveInterviewProvider extends ChangeNotifier {
     required String interviewType,
     required int totalQuestions,
   }) async {
-    _resetInternal();
+    _resetActiveOnly();
     _isStarting = true;
     _role = role;
     notifyListeners();
@@ -121,6 +217,9 @@ class LiveInterviewProvider extends ChangeNotifier {
       _session = session;
       _questions = questionModels;
       _currentIndex = 0;
+
+      // Auto-save immediately so even quitting on Question 1 can be resumed.
+      await saveCurrentSession();
       return true;
     } catch (e) {
       _errorMessage = AppValidators.friendlyError(e);
@@ -218,6 +317,8 @@ class LiveInterviewProvider extends ChangeNotifier {
 
       if (!isLastQuestion) {
         _currentIndex++;
+        // Auto-save silently after advancing so progress survives unexpected close.
+        await saveCurrentSession();
         return null;
       }
 
@@ -273,8 +374,17 @@ class LiveInterviewProvider extends ChangeNotifier {
       );
       await _firestore.saveInterviewHistory(history);
 
-      final completedSessionId = session.sessionId;
-      return completedSessionId;
+      // Remove only this completed session from saved local list.
+      try {
+        await _storage.removeSession(session.userId, session.sessionId);
+      } catch (_) {
+        // Non-fatal.
+      }
+      _savedSessions = _savedSessions
+          .where((s) => s.session.sessionId != session.sessionId)
+          .toList();
+
+      return session.sessionId;
     } catch (e) {
       _errorMessage = AppValidators.friendlyError(e);
       return null;
@@ -284,12 +394,20 @@ class LiveInterviewProvider extends ChangeNotifier {
     }
   }
 
-  void abandonSession() {
-    _resetInternal();
+  /// Clears only the active in-memory interview (keeps any saved session on disk).
+  void clearActiveSessionInMemory() {
+    _resetActiveOnly();
     notifyListeners();
   }
 
-  void _resetInternal() {
+  /// Clears both active interview and in-memory saved session list (e.g. on logout).
+  void abandonSession() {
+    _resetActiveOnly();
+    _savedSessions = const [];
+    notifyListeners();
+  }
+
+  void _resetActiveOnly() {
     _session = null;
     _role = null;
     _questions = const [];

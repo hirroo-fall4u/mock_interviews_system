@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:provider/provider.dart';
 
+import '../../../core/constants/app_constants.dart';
 import '../../../core/routes/app_router.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/validators.dart';
@@ -9,6 +11,8 @@ import '../../../services/firestore_service.dart';
 import '../../../shared/widgets/primary_button.dart';
 import '../../../shared/widgets/score_badge.dart';
 import '../../../shared/widgets/state_views.dart';
+import '../../authentication/providers/auth_provider.dart';
+import '../../live_interview/providers/live_interview_provider.dart';
 
 /// Screen 7: Interview Result Screen displaying score, stats, summary, and review cards.
 class InterviewResultScreen extends StatefulWidget {
@@ -53,6 +57,14 @@ class _InterviewResultScreenState extends State<InterviewResultScreen> {
           _errorMessage = 'Interview result could not be found.';
         }
       });
+      if (result != null) {
+        final uid = context.read<AuthProvider>().firebaseUser?.uid;
+        if (uid != null) {
+          await context
+              .read<LiveInterviewProvider>()
+              .clearSavedSessionIfMatches(uid, widget.sessionId);
+        }
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -166,7 +178,8 @@ class _InterviewResultScreenState extends State<InterviewResultScreen> {
         history?.totalQuestions ?? bundle.session.totalQuestions;
     final correctAnswers = history?.correctAnswers ??
         bundle.reviews
-            .where((r) => (r.feedback?.score ?? 0) >= 6.0)
+            .where((r) =>
+                (r.feedback?.score ?? 0) >= AppConstants.passingQuestionScore)
             .length;
     final wrongAnswers =
         history?.incorrectAnswers ?? (totalQuestions - correctAnswers);
@@ -227,21 +240,26 @@ class _InterviewResultScreenState extends State<InterviewResultScreen> {
                       ],
                     ),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.blueTint,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      '${bundle.displayRoleName} • ${bundle.session.difficultyLevel}',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.navyPrimary,
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.blueTint,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        '${bundle.displayRoleName} • ${bundle.session.difficultyLevel}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.navyPrimary,
+                        ),
                       ),
                     ),
                   ),
@@ -341,14 +359,18 @@ class _InterviewResultScreenState extends State<InterviewResultScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              'Question-by-Question Review',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-                color: AppColors.textPrimary,
+            const Expanded(
+              child: Text(
+                'Question-by-Question Review',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.textPrimary,
+                ),
               ),
             ),
+            const SizedBox(width: 8),
             Text(
               '${bundle.reviews.length} cards →',
               style: const TextStyle(
