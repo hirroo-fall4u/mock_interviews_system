@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/utils/score_utils.dart';
 import '../../../core/utils/validators.dart';
 import '../../../models/models.dart';
 import '../../../services/firestore_service.dart';
@@ -221,7 +222,9 @@ class LiveInterviewProvider extends ChangeNotifier {
       // Auto-save immediately so even quitting on Question 1 can be resumed.
       await saveCurrentSession();
       return true;
-    } catch (e) {
+    } catch (e, stack) {
+      debugPrint('START INTERVIEW ERROR: $e');
+      debugPrint('$stack');
       _errorMessage = AppValidators.friendlyError(e);
       return false;
     } finally {
@@ -322,6 +325,37 @@ class LiveInterviewProvider extends ChangeNotifier {
         return null;
       }
 
+      // Recover any missing per-question evaluations from Firestore (e.g. after resume).
+      if (_evaluations.length < _questions.length) {
+        try {
+          final existingBundle =
+              await _firestore.getSessionResultBundle(session.sessionId);
+          if (existingBundle != null) {
+            final knownNumbers =
+                _evaluations.map((e) => e.questionNumber).toSet();
+            for (final review in existingBundle.reviews) {
+              final fb = review.feedback;
+              if (fb != null &&
+                  !knownNumbers.contains(review.question.questionNumber)) {
+                _evaluations.add(
+                  EvaluatedQuestionInput(
+                    questionNumber: review.question.questionNumber,
+                    questionText: review.question.questionText,
+                    userAnswer: review.answer?.answerText ?? '',
+                    score: ScoreUtils.normalizeScore(fb.score),
+                    strengths: fb.strengths,
+                    weaknesses: fb.weaknesses,
+                  ),
+                );
+                knownNumbers.add(review.question.questionNumber);
+              }
+            }
+          }
+        } catch (_) {
+          // Non-fatal: proceed with in-memory evaluations.
+        }
+      }
+
       // Final question submitted -> generate overall summary & complete session.
       final summary = await _aiService.generateOverallSummary(
         role: role,
@@ -333,6 +367,11 @@ class LiveInterviewProvider extends ChangeNotifier {
         _isMockAiMode = true;
       }
 
+      // Canonical interview score: exact floating-point mean of evaluated questions.
+      final overallScore = _evaluations.isNotEmpty
+          ? ScoreUtils.computeAverageScore(_evaluations.map((e) => e.score))
+          : ScoreUtils.normalizeScore(summary.overallScore);
+
       final completedAt = DateTime.now();
       final overallFbId =
           FirestoreService.overallFeedbackDocId(session.sessionId);
@@ -341,7 +380,7 @@ class LiveInterviewProvider extends ChangeNotifier {
         sessionId: session.sessionId,
         answerId: null,
         feedbackType: FeedbackTypes.overall,
-        score: summary.overallScore,
+        score: overallScore,
         strengths: summary.strengths,
         weaknesses: summary.weaknesses,
         suggestions: summary.improvementTips,
@@ -353,7 +392,7 @@ class LiveInterviewProvider extends ChangeNotifier {
 
       await _firestore.completeSession(
         sessionId: session.sessionId,
-        overallScore: summary.overallScore,
+        overallScore: overallScore,
         completedAt: completedAt,
       );
 
@@ -369,7 +408,7 @@ class LiveInterviewProvider extends ChangeNotifier {
         totalQuestions: _questions.length,
         correctAnswers: correctCount,
         incorrectAnswers: incorrectCount < 0 ? 0 : incorrectCount,
-        totalScore: summary.overallScore,
+        totalScore: overallScore,
         generatedAt: completedAt,
       );
       await _firestore.saveInterviewHistory(history);

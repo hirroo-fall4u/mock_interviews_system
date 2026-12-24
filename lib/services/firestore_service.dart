@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../core/utils/score_utils.dart';
 import '../data/preset_job_roles.dart';
 import '../models/models.dart';
 import 'firestore_collections.dart';
@@ -316,18 +317,63 @@ class FirestoreService {
     final summaries = await Future.wait(
       completed.map((session) async {
         final history = await getHistoryBySession(session.sessionId);
-        if (history == null) return null;
+        if (history == null || history.totalQuestions <= 0) return null;
 
         AiFeedbackModel? overallFb;
-        final overallSnap = await collections.aiFeedback
-            .doc(history.overallFeedbackId)
-            .get();
-        overallFb = overallSnap.data();
+        if (history.overallFeedbackId.isNotEmpty) {
+          final overallSnap = await collections.aiFeedback
+              .doc(history.overallFeedbackId)
+              .get();
+          overallFb = overallSnap.data();
+        }
 
-        final role = rolesById[session.roleId] ?? await getJobRole(session.roleId);
+        var effectiveScore = ScoreUtils.normalizeScore(history.totalScore);
+        final needsVerification = overallFb == null ||
+            !history.totalScore.isFinite ||
+            history.totalScore <= 0.0 ||
+            history.totalScore > ScoreUtils.maxScore;
+
+        if (needsVerification) {
+          try {
+            final allFb = await getSessionFeedback(session.sessionId);
+            overallFb ??= allFb
+                .cast<AiFeedbackModel?>()
+                .firstWhere(
+                  (f) => f?.feedbackType == FeedbackTypes.overall,
+                  orElse: () => null,
+                );
+            final individualScores = allFb
+                .where((f) =>
+                    f.feedbackType == FeedbackTypes.individual &&
+                    f.score.isFinite &&
+                    f.score > 0.0)
+                .map((f) => f.score)
+                .toList();
+            if (individualScores.isEmpty) {
+              return null;
+            }
+            effectiveScore = ScoreUtils.computeAverageScore(individualScores);
+          } catch (_) {
+            return null;
+          }
+        }
+
+        if (overallFb == null || effectiveScore <= 0.0) {
+          return null;
+        }
+
+        final normalizedHistory = effectiveScore == history.totalScore
+            ? history
+            : history.copyWith(totalScore: effectiveScore);
+        final normalizedSession = effectiveScore == session.overallScore
+            ? session
+            : session.copyWith(overallScore: effectiveScore);
+
+        final role =
+            rolesById[session.roleId] ?? await getJobRole(session.roleId);
         return InterviewHistorySummary(
-          session: session,
-          history: history,
+          session: normalizedSession,
+          history: normalizedHistory,
           role: role,
           overallFeedback: overallFb,
         );
@@ -420,12 +466,96 @@ class FirestoreService {
       }
     }
 
+    final scoredReviews = reviews
+        .map((r) => r.feedback?.score)
+        .whereType<double>()
+        .where((s) => s.isFinite && s > 0.0)
+        .toList();
+    var resolvedSession = session;
+    var resolvedHistory = history;
+    final storedScore = history?.totalScore ?? session.overallScore;
+    if (scoredReviews.isNotEmpty && (!storedScore.isFinite || storedScore <= 0.0)) {
+      final recovered = ScoreUtils.computeAverageScore(scoredReviews);
+      resolvedSession = session.copyWith(overallScore: recovered);
+      resolvedHistory = history?.copyWith(totalScore: recovered);
+    }
+
     return InterviewResultBundle(
-      session: session,
+      session: resolvedSession,
       role: role,
-      history: history,
+      history: resolvedHistory,
       overallFeedback: overallFeedback,
       reviews: reviews,
     );
+  }
+
+  /// Deletes an interview session and all of its dependent records in
+  /// bottom-up order so Firestore security rules (`isSessionOwner` /
+  /// `isQuestionOwner`) remain satisfied at every step.
+  Future<void> deleteInterviewSession({
+    required String sessionId,
+    String? historyId,
+    String? overallFeedbackId,
+    int? expectedQuestionCount,
+  }) async {
+    final questions = await getSessionQuestions(
+      sessionId,
+      expectedCount: expectedQuestionCount,
+    );
+    final allFeedback = await getSessionFeedback(sessionId);
+
+    // Collect answer docs belonging to the session's questions.
+    final answerIds = <String>{};
+    await Future.wait(
+      questions.map((q) async {
+        final answer = await getAnswerForQuestion(q.questionId);
+        if (answer != null && answer.answerId.isNotEmpty) {
+          answerIds.add(answer.answerId);
+        }
+      }),
+    );
+
+    // Collect all feedback & history doc IDs linked to this session.
+    final feedbackIds = <String>{
+      for (final fb in allFeedback)
+        if (fb.feedbackId.isNotEmpty) fb.feedbackId,
+      if (overallFeedbackId != null && overallFeedbackId.isNotEmpty)
+        overallFeedbackId,
+    };
+    final historyIds = <String>{
+      if (historyId != null && historyId.isNotEmpty) historyId,
+      historyDocId(sessionId),
+    };
+    final historySnap = await collections.interviewHistory
+        .where('session_id', isEqualTo: sessionId)
+        .get();
+    for (final doc in historySnap.docs) {
+      historyIds.add(doc.id);
+    }
+
+    // 1. Delete user_answers (requires question & session to still exist).
+    if (answerIds.isNotEmpty) {
+      await Future.wait(
+        answerIds.map((id) => collections.userAnswers.doc(id).delete()),
+      );
+    }
+
+    // 2. Delete ai_feedback and interview_history (require session to exist).
+    await Future.wait([
+      ...feedbackIds.map((id) => collections.aiFeedback.doc(id).delete()),
+      ...historyIds.map((id) => collections.interviewHistory.doc(id).delete()),
+    ]);
+
+    // 3. Delete interview_questions (require session to exist).
+    if (questions.isNotEmpty) {
+      await Future.wait(
+        questions.map(
+          (q) => collections.interviewQuestions.doc(q.questionId).delete(),
+        ),
+      );
+    }
+
+    // 4. Delete the parent interview_sessions document last.
+    await collections.interviewSessions.doc(sessionId).delete();
   }
 }

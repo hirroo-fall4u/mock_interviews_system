@@ -138,40 +138,45 @@ class _InterviewSetupScreenState extends State<InterviewSetupScreen> {
 
     return Scaffold(
       backgroundColor: AppColors.background,
-      body: SafeArea(
-        child: Column(
+      appBar: AppBar(
+        backgroundColor: AppColors.background,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        automaticallyImplyLeading: false,
+        toolbarHeight: 64,
+        titleSpacing: 18,
+        title: Row(
           children: [
-            // Top bar
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
-              child: Row(
-                children: [
-                  _CircleIconButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: 'Back',
-                    onTap: live.isStarting ? null : () => context.pop(),
-                  ),
-                  const SizedBox(width: 14),
-                  const Expanded(
-                    child: Text(
-                      'Setup Mock Interview',
-                      style: TextStyle(
-                        fontSize: 23,
-                        fontWeight: FontWeight.w800,
-                        color: AppColors.textPrimary,
-                        letterSpacing: -0.4,
-                      ),
-                    ),
-                  ),
-                ],
+            _CircleIconButton(
+              icon: Icons.arrow_back_rounded,
+              tooltip: 'Back',
+              onTap: live.isStarting ? null : () => context.pop(),
+            ),
+            const SizedBox(width: 14),
+            const Expanded(
+              child: Text(
+                'Setup Mock Interview',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 23,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.textPrimary,
+                  letterSpacing: -0.4,
+                ),
               ),
             ),
-
-            // Scrollable form sections
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(18, 10, 18, 20),
-                children: [
+          ],
+        ),
+      ),
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: ListView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.fromLTRB(18, 10, 18, 20),
+          children: [
                   if (setup.errorMessage != null) ...[
                     ErrorBanner(message: setup.errorMessage!),
                     const SizedBox(height: 14),
@@ -337,26 +342,25 @@ class _InterviewSetupScreenState extends State<InterviewSetupScreen> {
                   ),
                 ],
               ),
+      ),
+      // Bottom Start Interview CTA
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(18, 10, 18, 18),
+          decoration: const BoxDecoration(
+            color: AppColors.background,
+            border: Border(
+              top: BorderSide(color: AppColors.borderLight),
             ),
-
-            // Bottom Start Interview CTA
-            Container(
-              padding: const EdgeInsets.fromLTRB(18, 10, 18, 18),
-              decoration: const BoxDecoration(
-                color: AppColors.background,
-                border: Border(
-                  top: BorderSide(color: AppColors.borderLight),
-                ),
-              ),
-              child: PrimaryButton(
-                label: live.isStarting
-                    ? 'Preparing Questions...'
-                    : 'Start Interview',
-                isLoading: live.isStarting,
-                onPressed: _startInterview,
-              ),
-            ),
-          ],
+          ),
+          child: PrimaryButton(
+            label: live.isStarting
+                ? 'Preparing Questions...'
+                : 'Start Interview',
+            isLoading: live.isStarting,
+            onPressed: _startInterview,
+          ),
         ),
       ),
     );

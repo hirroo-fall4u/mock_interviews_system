@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
 import 'package:firebase_ai/firebase_ai.dart';
+import 'package:flutter/foundation.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/utils/score_utils.dart';
 import '../../../models/job_role_model.dart';
 
 class GeneratedQuestionItem {
@@ -128,13 +131,15 @@ class FirebaseAiInterviewService implements AiInterviewService {
 
   final String _modelName;
 
-  GenerativeModel _buildModel({double temperature = 0.35}) {
+  GenerativeModel _buildModel({
+    ThinkingLevel thinkingLevel = ThinkingLevel.low,
+  }) {
     final googleAI = FirebaseAI.googleAI();
     return googleAI.generativeModel(
       model: _modelName,
       generationConfig: GenerationConfig(
         responseMimeType: 'application/json',
-        temperature: temperature,
+        thinkingConfig: ThinkingConfig.withThinkingLevel(thinkingLevel),
       ),
     );
   }
@@ -168,18 +173,8 @@ class FirebaseAiInterviewService implements AiInterviewService {
     return value;
   }
 
-  double? _tryParseScore(dynamic rawScore) {
-    if (rawScore is num && rawScore.isFinite) {
-      return double.parse(rawScore.clamp(0.0, 10.0).toStringAsFixed(1));
-    }
-    if (rawScore is String) {
-      final parsed = double.tryParse(rawScore.trim());
-      if (parsed != null && parsed.isFinite) {
-        return double.parse(parsed.clamp(0.0, 10.0).toStringAsFixed(1));
-      }
-    }
-    return null;
-  }
+  double? _tryParseScore(dynamic rawScore) =>
+      ScoreUtils.parseScoreToTenScale(rawScore);
 
   @override
   Future<GeneratedQuestionsBatch> generateQuestions({
@@ -188,7 +183,7 @@ class FirebaseAiInterviewService implements AiInterviewService {
     required String interviewType,
     required int totalQuestions,
   }) async {
-    final model = _buildModel(temperature: 0.6);
+    final model = _buildModel(thinkingLevel: ThinkingLevel.low);
     final keywordsText =
         role.keywords.isEmpty ? role.roleName : role.keywords.join(', ');
 
@@ -264,7 +259,7 @@ Rules:
     required String questionText,
     required String userAnswer,
   }) async {
-    final model = _buildModel(temperature: 0.25);
+    final model = _buildModel(thinkingLevel: ThinkingLevel.low);
 
     final prompt = '''
 You are an expert technical and behavioral interviewer evaluating a candidate's mock interview answer.
@@ -333,7 +328,7 @@ Evaluation Rules:
     required String interviewType,
     required List<EvaluatedQuestionInput> evaluations,
   }) async {
-    final model = _buildModel(temperature: 0.3);
+    final model = _buildModel(thinkingLevel: ThinkingLevel.low);
 
     final serialized = evaluations
         .map(
@@ -375,12 +370,11 @@ Return ONLY valid JSON with these exact keys:
     }
 
     final map = _decodeJsonObject(text);
-    final avgFallback = evaluations.isEmpty
-        ? 0.0
-        : evaluations.map((e) => e.score).reduce((a, b) => a + b) /
-            evaluations.length;
-    final score = _tryParseScore(map['overallScore']) ??
-        double.parse(avgFallback.toStringAsFixed(1));
+    // Always compute overall score from exact floating-point mean of evaluated
+    // questions so LLM arithmetic or scale slips cannot produce 0.0 / mismatches.
+    final score = evaluations.isNotEmpty
+        ? ScoreUtils.computeAverageScore(evaluations.map((e) => e.score))
+        : (_tryParseScore(map['overallScore']) ?? 0.0);
 
     return OverallSummaryResult(
       overallScore: score,
@@ -520,11 +514,9 @@ class MockInterviewAiService implements AiInterviewService {
   }) async {
     await Future<void>.delayed(const Duration(milliseconds: 400));
 
-    final avg = evaluations.isEmpty
-        ? 0.0
-        : evaluations.map((e) => e.score).reduce((a, b) => a + b) /
-            evaluations.length;
-    final rounded = double.parse(avg.clamp(0.0, 10.0).toStringAsFixed(1));
+    final rounded = ScoreUtils.computeAverageScore(
+      evaluations.map((e) => e.score),
+    );
     final goodCount =
         evaluations.where((e) => e.score >= AppConstants.passingQuestionScore).length;
 
@@ -627,6 +619,7 @@ class InterviewAiCoordinator implements AiInterviewService {
   }) : _liveService = liveService ?? FirebaseAiInterviewService();
 
   final FirebaseAiInterviewService _liveService;
+  static const Duration _aiRequestTimeout = Duration(seconds: 25);
 
   @override
   Future<GeneratedQuestionsBatch> generateQuestions({
@@ -636,14 +629,18 @@ class InterviewAiCoordinator implements AiInterviewService {
     required int totalQuestions,
   }) async {
     try {
-      return await _liveService.generateQuestions(
-        role: role,
-        difficultyLevel: difficultyLevel,
-        interviewType: interviewType,
-        totalQuestions: totalQuestions,
-      );
-    } catch (e) {
+      return await _liveService
+          .generateQuestions(
+            role: role,
+            difficultyLevel: difficultyLevel,
+            interviewType: interviewType,
+            totalQuestions: totalQuestions,
+          )
+          .timeout(_aiRequestTimeout);
+    } catch (e, stack) {
       final mock = MockInterviewAiService(fallbackReason: e.toString());
+      debugPrint('AI ERROR: $e');
+      debugPrint('$stack');
       return mock.generateQuestions(
         role: role,
         difficultyLevel: difficultyLevel,
@@ -662,15 +659,19 @@ class InterviewAiCoordinator implements AiInterviewService {
     required String userAnswer,
   }) async {
     try {
-      return await _liveService.evaluateAnswer(
-        role: role,
-        difficultyLevel: difficultyLevel,
-        interviewType: interviewType,
-        questionText: questionText,
-        userAnswer: userAnswer,
-      );
-    } catch (e) {
+      return await _liveService
+          .evaluateAnswer(
+            role: role,
+            difficultyLevel: difficultyLevel,
+            interviewType: interviewType,
+            questionText: questionText,
+            userAnswer: userAnswer,
+          )
+          .timeout(_aiRequestTimeout);
+    } catch (e, stack) {
       final mock = MockInterviewAiService(fallbackReason: e.toString());
+      debugPrint('AI ERROR: $e');
+      debugPrint('$stack');
       return mock.evaluateAnswer(
         role: role,
         difficultyLevel: difficultyLevel,
@@ -689,14 +690,18 @@ class InterviewAiCoordinator implements AiInterviewService {
     required List<EvaluatedQuestionInput> evaluations,
   }) async {
     try {
-      return await _liveService.generateOverallSummary(
-        role: role,
-        difficultyLevel: difficultyLevel,
-        interviewType: interviewType,
-        evaluations: evaluations,
-      );
-    } catch (e) {
+      return await _liveService
+          .generateOverallSummary(
+            role: role,
+            difficultyLevel: difficultyLevel,
+            interviewType: interviewType,
+            evaluations: evaluations,
+          )
+          .timeout(_aiRequestTimeout);
+    } catch (e, stack) {
       final mock = MockInterviewAiService(fallbackReason: e.toString());
+      debugPrint('AI ERROR: $e');
+      debugPrint('$stack');
       return mock.generateOverallSummary(
         role: role,
         difficultyLevel: difficultyLevel,

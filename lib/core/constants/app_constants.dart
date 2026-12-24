@@ -11,7 +11,7 @@ abstract final class AppConstants {
   /// Configurable Gemini model name for Firebase AI Logic.
   static const String geminiModel = String.fromEnvironment(
     'GEMINI_MODEL',
-    defaultValue: 'gemini-3.8-flash',
+    defaultValue: 'gemini-helium',
   );
 
   static const int minCustomQuestions = 1;

@@ -254,9 +254,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                     Expanded(
                       child: _StatCard(
                         label: 'Average Score',
-                        value: history.completedCount == 0
-                            ? '--'
-                            : '${history.averageScore.toStringAsFixed(1)}/10',
+                        value:
+                            '${history.averageScore.toStringAsFixed(1)}/10',
                         icon: Icons.trending_up_rounded,
                         iconColor: AppColors.successText,
                       ),

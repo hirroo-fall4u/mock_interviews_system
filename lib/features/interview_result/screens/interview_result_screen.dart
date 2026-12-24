@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
@@ -79,50 +80,69 @@ class _InterviewResultScreenState extends State<InterviewResultScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        child: Column(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: AppColors.background,
+        body: Column(
           children: [
-            // Header
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 18, 10),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Interview Result',
-                      style: TextStyle(
-                        fontSize: 27,
-                        fontWeight: FontWeight.w800,
-                        color: AppColors.textPrimary,
-                        letterSpacing: -0.5,
-                      ),
-                    ),
-                  ),
-                  Material(
-                    color: AppColors.surface,
-                    shape: const CircleBorder(
-                      side: BorderSide(color: AppColors.border),
-                    ),
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: () => context.go(AppRoutes.home),
-                      child: const Tooltip(
-                        message: 'Home',
-                        child: SizedBox(
-                          width: 42,
-                          height: 42,
-                          child: Icon(
-                            Icons.home_outlined,
-                            size: 21,
-                            color: AppColors.textPrimary,
+            // Deep navy header bar matching Home Dashboard and Interview History
+            Container(
+              width: double.infinity,
+              decoration: const BoxDecoration(
+                color: AppColors.navyPrimary,
+                borderRadius: BorderRadius.vertical(
+                  bottom: Radius.circular(24),
+                ),
+              ),
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
+                  child: Row(
+                    children: [
+                      Material(
+                        color: AppColors.surface,
+                        shape: const CircleBorder(),
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () {
+                            if (context.canPop()) {
+                              context.pop();
+                            } else {
+                              context.go(AppRoutes.home);
+                            }
+                          },
+                          child: const Tooltip(
+                            message: 'Back',
+                            child: SizedBox(
+                              width: 42,
+                              height: 42,
+                              child: Icon(
+                                Icons.arrow_back_rounded,
+                                size: 21,
+                                color: AppColors.navyPrimary,
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ),
+                      const Expanded(
+                        child: Text(
+                          'Interview Result',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                            letterSpacing: -0.4,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 42),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
 
@@ -133,16 +153,21 @@ class _InterviewResultScreenState extends State<InterviewResultScreen> {
 
             // Bottom CTA
             Container(
-              padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
               decoration: const BoxDecoration(
                 color: AppColors.background,
                 border: Border(
                   top: BorderSide(color: AppColors.borderLight),
                 ),
               ),
-              child: PrimaryButton(
-                label: 'Back to Home',
-                onPressed: () => context.go(AppRoutes.home),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
+                  child: PrimaryButton(
+                    label: 'Back to Home',
+                    onPressed: () => context.go(AppRoutes.home),
+                  ),
+                ),
               ),
             ),
           ],
